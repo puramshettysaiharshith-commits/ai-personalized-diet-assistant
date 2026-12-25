@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #f6f9f6;
+  --color-surface: #ffffff;
+  --color-surface-muted: #eef3ee;
+  --color-line: #dce6dc;
+  --color-line-strong: #c5d4c5;
+  --color-ink: #111915;
+  --color-ink-muted: #4b5d53;
+  --color-ink-subtle: #66786e;
+  --color-brand: #15803d;
+  --color-brand-hover: #166534;
+  --color-brand-soft: #e7f6ec;
+  --color-brand-deep: #143624;
+  --color-amber-accent: #b45309;
+  --color-blue-accent: #1d4ed8;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    background-color: var(--color-canvas);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: var(--color-brand);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.page-enter {
+  animation: fade-lift 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fade-lift {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
