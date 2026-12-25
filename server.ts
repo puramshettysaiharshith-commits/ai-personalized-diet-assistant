@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import {
   buildDeterministicDietPlan,
@@ -26,6 +25,7 @@ initDatabase();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '12mb' }));
 
@@ -154,41 +154,46 @@ const registerSchema = z.object({
 });
 
 app.post('/api/auth/register', (req: Request, res: Response) => {
-  const parsed = registerSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details.' });
-    return;
+  try {
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details.' });
+      return;
+    }
+    const email = parsed.data.email.toLowerCase();
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+    const userId = `usr_${crypto.randomUUID()}`;
+    const createdAt = new Date().toISOString();
+    const passwordHash = hashPassword(parsed.data.password);
+
+    db.prepare('INSERT INTO users (id, email, password_hash, full_name, is_demo, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(
+      userId, email, passwordHash, parsed.data.fullName, createdAt
+    );
+    db.prepare(`
+      INSERT INTO user_profiles (
+        user_id, age, sex, height_cm, weight_kg, activity_level, dietary_preference,
+        fitness_goal, restrictions, daily_calorie_target, protein_target_g,
+        carbs_target_g, fat_target_g, fiber_target_g, water_target_ml,
+        onboarding_completed, updated_at
+      ) VALUES (?, 22, 'female', 166, 62, 'moderate', 'vegetarian', 'maintenance', '', 2030, 122, 249, 61, 28, 2170, 0, ?)
+    `).run(userId, createdAt);
+
+    const token = createSession(userId);
+    const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(userId) as unknown as ProfileRow;
+
+    res.status(201).json({
+      token,
+      user: { id: userId, email, fullName: parsed.data.fullName, isDemo: false, createdAt },
+      profile: formatProfileResponse(profile),
+    });
+  } catch (err) {
+    console.error('[auth/register] error:', err);
+    res.status(500).json({ error: 'Unable to create account right now. Please try again.' });
   }
-  const email = parsed.data.email.toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
-  if (existing) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
-    return;
-  }
-  const userId = `usr_${crypto.randomUUID()}`;
-  const createdAt = new Date().toISOString();
-  const passwordHash = hashPassword(parsed.data.password);
-
-  db.prepare('INSERT INTO users (id, email, password_hash, full_name, is_demo, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(
-    userId, email, passwordHash, parsed.data.fullName, createdAt
-  );
-  db.prepare(`
-    INSERT INTO user_profiles (
-      user_id, age, sex, height_cm, weight_kg, activity_level, dietary_preference,
-      fitness_goal, restrictions, daily_calorie_target, protein_target_g,
-      carbs_target_g, fat_target_g, fiber_target_g, water_target_ml,
-      onboarding_completed, updated_at
-    ) VALUES (?, 22, 'female', 166, 62, 'moderate', 'vegetarian', 'maintenance', '', 2030, 122, 249, 61, 28, 2170, 0, ?)
-  `).run(userId, createdAt);
-
-  const token = createSession(userId);
-  const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(userId) as unknown as ProfileRow;
-
-  res.status(201).json({
-    token,
-    user: { id: userId, email, fullName: parsed.data.fullName, isDemo: false, createdAt },
-    profile: formatProfileResponse(profile),
-  });
 });
 
 const loginSchema = z.object({
@@ -197,39 +202,49 @@ const loginSchema = z.object({
 });
 
 app.post('/api/auth/login', (req: Request, res: Response) => {
-  const parsed = loginSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Enter a valid email and password.' });
-    return;
+  try {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email and password.' });
+      return;
+    }
+    const email = parsed.data.email.toLowerCase();
+    const row = db.prepare('SELECT id, email, password_hash, full_name, is_demo, created_at FROM users WHERE email = ?').get(email) as {
+      id: string; email: string; password_hash: string; full_name: string; is_demo: number; created_at: string;
+    } | undefined;
+
+    if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
+      res.status(401).json({ error: 'Incorrect email or password.' });
+      return;
+    }
+
+    const token = createSession(row.id);
+    const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(row.id) as unknown as ProfileRow;
+
+    res.json({
+      token,
+      user: { id: row.id, email: row.email, fullName: row.full_name, isDemo: row.is_demo === 1, createdAt: row.created_at },
+      profile: formatProfileResponse(profile),
+    });
+  } catch (err) {
+    console.error('[auth/login] error:', err);
+    res.status(500).json({ error: 'Unable to sign in right now. Please try again.' });
   }
-  const email = parsed.data.email.toLowerCase();
-  const row = db.prepare('SELECT id, email, password_hash, full_name, is_demo, created_at FROM users WHERE email = ?').get(email) as {
-    id: string; email: string; password_hash: string; full_name: string; is_demo: number; created_at: string;
-  } | undefined;
-
-  if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
-    res.status(401).json({ error: 'Incorrect email or password.' });
-    return;
-  }
-
-  const token = createSession(row.id);
-  const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(row.id) as unknown as ProfileRow;
-
-  res.json({
-    token,
-    user: { id: row.id, email: row.email, fullName: row.full_name, isDemo: row.is_demo === 1, createdAt: row.created_at },
-    profile: formatProfileResponse(profile),
-  });
 });
 
 app.post('/api/auth/demo', (_req: Request, res: Response) => {
-  const { user, token } = createDemoWorkspace();
-  const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(user.id) as unknown as ProfileRow;
-  res.json({
-    token,
-    user,
-    profile: formatProfileResponse(profile),
-  });
+  try {
+    const { user, token } = createDemoWorkspace();
+    const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(user.id) as unknown as ProfileRow;
+    res.json({
+      token,
+      user,
+      profile: formatProfileResponse(profile),
+    });
+  } catch (err) {
+    console.error('[auth/demo] error:', err);
+    res.status(500).json({ error: 'Unable to initialize sample workspace. Please try again.' });
+  }
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -955,7 +970,11 @@ app.use('/api/*', (_req: Request, res: Response) => {
 });
 
 // Global error handler
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  if (err?.type === 'entity.parse.failed' || err?.status === 400) {
+    res.status(400).json({ error: 'Invalid JSON request payload.' });
+    return;
+  }
   console.error('[server error]', err.message);
   res.status(500).json({ error: 'Internal server error.' });
 });
@@ -963,6 +982,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

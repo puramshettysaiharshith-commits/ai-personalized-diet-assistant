@@ -32,7 +32,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
 
-  const res = await fetch(path, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(path, { ...options, headers });
+  } catch {
+    throw new Error('Could not reach the server. Please check your connection and try again.');
+  }
+
   const text = await res.text();
   let data: Record<string, unknown> = {};
   try {
@@ -41,7 +47,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     data = {};
   }
   if (!res.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `Request failed (${res.status}).`);
+    if (typeof data.error === 'string') {
+      throw new Error(data.error);
+    }
+    if (res.status === 404 || res.status === 405) {
+      throw new Error(
+        `Backend API route not found (HTTP ${res.status}). Make sure this deployment runs the full-stack server (npm run start), not only static files.`
+      );
+    }
+    throw new Error(`Request failed (${res.status}). Please redeploy and try again.`);
   }
   return data as T;
 }
@@ -62,6 +76,7 @@ export const api = {
   startDemo: () =>
     request<{ token: string; user: User; profile: UserProfile }>('/api/auth/demo', {
       method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
